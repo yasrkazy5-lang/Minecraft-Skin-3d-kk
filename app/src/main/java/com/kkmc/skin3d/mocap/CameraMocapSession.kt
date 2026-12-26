@@ -72,12 +72,44 @@ class CameraMocapSession(
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
-        val st = view.cameraSurfaceTexture
-        if (st != null) {
-            bindWithTexture(st)
-        } else {
-            view.onCameraTextureReady = { texture -> mainHandler.post { if (started.get()) bindWithTexture(texture) } }
+        // Thread-safe handoff: runs at once when the GL texture already exists, otherwise when it is created.
+        view.whenCameraTextureReady { texture -> mainHandler.post { if (started.get()) handleTexture(texture) } }
+        // If the GL renderer or the camera does not become ready in time, show an error instead of hanging.
+        mainHandler.postDelayed(watchdog, 9000)
+    }
+
+    @Volatile private var ready = false
+    @Volatile private var boundTexture: SurfaceTexture? = null
+
+    private val watchdog = Runnable {
+        if (started.get() && !ready) {
+            listener.onCameraError("Camera did not start in time. The 3D renderer may be unavailable on this device.")
         }
+    }
+
+    private fun reportError(message: String) {
+        mainHandler.removeCallbacks(watchdog)
+        mainHandler.post { if (started.get()) listener.onCameraError(message) }
+    }
+
+    private fun handleTexture(texture: SurfaceTexture) {
+        if (!started.get()) return
+        if (bound && boundTexture !== texture) {
+            // The GL surface was recreated: attach the camera to the new SurfaceTexture.
+            val p = provider ?: return
+            try {
+                val facing = if (usingFront) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                bindUseCases(p, facing, texture)
+                boundTexture = texture
+                view.scene.cameraAspect = 0.75f
+                view.scene.mode = com.kkmc.skin3d.render.SceneMode.LIVE
+                view.scene.useLivePose = true
+                listener.onCameraStarted(usingFront)
+            } catch (_: Throwable) {
+            }
+            return
+        }
+        bindWithTexture(texture)
     }
 
     private fun bindWithTexture(texture: SurfaceTexture) {
@@ -120,14 +152,17 @@ class CameraMocapSession(
                         tracker = MotionTracker(context, profile, mirrored = usingFront && settings.mirrorCamera)
                         if (tracker?.poseLoaded == false) {
                             val msg = tracker?.initError ?: "Pose model failed to load"
-                            mainHandler.post { listener.onCameraError(msg) }
+                            reportError(msg)
                             return@addListener
                         }
                         view.scene.cameraAspect = 0.75f
                         view.scene.mode = com.kkmc.skin3d.render.SceneMode.LIVE
                         view.scene.useLivePose = true
                         view.targetFps = profile.previewFps
-                        mainHandler.post { listener.onCameraStarted(usingFront) }
+                        boundTexture = texture
+                        ready = true
+                        mainHandler.removeCallbacks(watchdog)
+                        mainHandler.post { if (started.get()) listener.onCameraStarted(usingFront) }
                         return@addListener
                     } catch (t: Throwable) {
                         lastError = t
@@ -137,9 +172,9 @@ class CameraMocapSession(
                         }
                     }
                 }
-                mainHandler.post { listener.onCameraError(lastError?.message ?: "No usable camera") }
+                reportError(lastError?.message ?: "No usable camera")
             } catch (t: Throwable) {
-                mainHandler.post { listener.onCameraError(t.message ?: "Camera provider failed") }
+                reportError(t.message ?: "Camera provider failed")
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -303,7 +338,8 @@ class CameraMocapSession(
 
     fun stop() {
         if (!started.compareAndSet(true, false)) return
-        view.onCameraTextureReady = null
+        view.clearCameraTextureWaiter()
+        mainHandler.removeCallbacks(watchdog)
         try {
             provider?.unbindAll()
         } catch (_: Throwable) {

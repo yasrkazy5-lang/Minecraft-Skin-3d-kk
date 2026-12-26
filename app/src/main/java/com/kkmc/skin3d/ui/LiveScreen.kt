@@ -47,6 +47,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kkmc.skin3d.Skin3dApp
 import com.kkmc.skin3d.capture.MediaStoreSaver
@@ -91,6 +93,31 @@ fun LiveScreen(
         askedOnce = true
     }
 
+    // Ask for the camera permission automatically the first time this screen opens.
+    var autoAsked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(hasPermission) {
+        if (!hasPermission && !autoAsked) {
+            autoAsked = true
+            delay(250)
+            try {
+                permissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    // Re-check the permission when the user comes back from the system settings (manual enable).
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (granted != hasPermission) hasPermission = granted
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var status by remember { mutableStateOf(TrackingStatus()) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var cameraReady by remember { mutableStateOf(false) }
@@ -105,6 +132,15 @@ fun LiveScreen(
     var activeSession by remember { mutableStateOf<CameraMocapSession?>(null) }
 
     BindScene(view, app, settings, profile, SceneMode.LIVE, bgBitmap)
+
+    // Surface GL renderer failures in the UI (instead of a black stage with an endless spinner).
+    DisposableEffect(view) {
+        view.onGlError = { msg ->
+            cameraError = "GL: $msg"
+            cameraReady = false
+        }
+        onDispose { view.onGlError = null }
+    }
 
     // ---------------- camera + tracking session
     DisposableEffect(hasPermission, profile, settings.useFrontCamera, settings.mirrorCamera, retryTick) {
@@ -340,7 +376,12 @@ fun LiveScreen(
                     Spacer(Modifier.height(6.dp))
                     PixelText(cameraError ?: "", color = PixelColors.TextDim, size = 11.sp, weight = FontWeight.Normal, align = TextAlign.Center)
                     Spacer(Modifier.height(12.dp))
-                    PixelButton(t("retry"), { retryTick++ }, icon = "flip", small = true)
+                    PixelButton(t("retry"), {
+                        cameraError = null
+                        cameraReady = false
+                        view.restartRenderer()
+                        retryTick++
+                    }, icon = "flip", small = true)
                 }
             } else if (!cameraReady) {
                 Row(

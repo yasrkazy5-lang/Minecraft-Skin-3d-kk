@@ -89,12 +89,35 @@ def icon(size, round_icon=False, pad_ratio=0.0):
     return px
 
 
+def adaptive_foreground(size):
+    """Transparent foreground for the adaptive icon (108dp layer): only the black pixel face,
+    kept inside the 66dp safe zone. The launcher mask shapes the cyan background from colors.xml,
+    so the icon looks like the reference logo (cyan rounded square + face) on every Android 8+ device."""
+    px = [[CLEAR for _ in range(size)] for _ in range(size)]
+    inner = size * 0.50           # 54dp glyph inside the 108dp layer
+    pad = (size - inner) / 2.0
+    cell = inner / 12.0
+    for j, row in enumerate(GLYPH):
+        for i, ch in enumerate(row):
+            if ch != "#":
+                continue
+            x0 = int(round(pad + i * cell))
+            x1 = int(round(pad + (i + 1) * cell))
+            y0 = int(round(pad + j * cell))
+            y1 = int(round(pad + (j + 1) * cell))
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    if 0 <= x < size and 0 <= y < size:
+                        px[y][x] = FACE
+    return px
+
+
 if __name__ == "__main__":
     sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
     for dpi, s in sizes.items():
         write_png(os.path.join(RES, f"mipmap-{dpi}", "ic_launcher.png"), icon(s))
         write_png(os.path.join(RES, f"mipmap-{dpi}", "ic_launcher_round.png"), icon(s, True))
-        fg = icon(s * 108 // 48, False, pad_ratio=0.19)
+        fg = adaptive_foreground(s * 108 // 48)
         write_png(os.path.join(RES, f"mipmap-{dpi}", "ic_launcher_foreground.png"), fg)
     anydpi = os.path.join(RES, "mipmap-anydpi-v26")
     os.makedirs(anydpi, exist_ok=True)

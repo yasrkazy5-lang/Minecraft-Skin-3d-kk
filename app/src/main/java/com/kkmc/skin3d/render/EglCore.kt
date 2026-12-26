@@ -12,7 +12,7 @@ import android.view.Surface
  * Small EGL14 helper (OpenGL ES 2.0). Owns one display + context and creates window / pbuffer surfaces.
  * Used by the preview surface, the photo exporter (offscreen FBO) and the video encoder (input surface).
  */
-class EglCore(sharedContext: EGLContext? = null) {
+class EglCore(sharedContext: EGLContext? = null, private val needPbuffer: Boolean = false) {
     val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     val config: EGLConfig
     val context: EGLContext
@@ -32,22 +32,39 @@ class EglCore(sharedContext: EGLContext? = null) {
     }
 
     private fun chooseConfig(): EGLConfig {
-        val attrs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_DEPTH_SIZE, 16,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
-            EGL14.EGL_NONE,
-        )
-        val configs = arrayOfNulls<EGLConfig>(32)
-        val n = IntArray(1)
-        if (!EGL14.eglChooseConfig(display, attrs, 0, configs, 0, configs.size, n, 0) || n[0] <= 0) {
-            throw RuntimeException("eglChooseConfig failed: 0x" + Integer.toHexString(EGL14.eglGetError()))
+        // Try the preferred config first, then relax constraints for devices/drivers that lack
+        // some combinations (e.g. alpha + depth + pbuffer together).
+        val surfaceTypes = if (needPbuffer) {
+            intArrayOf(
+                EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_PBUFFER_BIT or EGL14.EGL_WINDOW_BIT,
+            )
+        } else {
+            intArrayOf(EGL14.EGL_WINDOW_BIT, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT)
         }
-        return configs[0]!!
+        val configs = arrayOfNulls<EGLConfig>(64)
+        val n = IntArray(1)
+        for (st in surfaceTypes) {
+            for (alpha in intArrayOf(8, 0)) {
+                for (depth in intArrayOf(16, 0)) {
+                    val attrs = intArrayOf(
+                        EGL14.EGL_RED_SIZE, 8,
+                        EGL14.EGL_GREEN_SIZE, 8,
+                        EGL14.EGL_BLUE_SIZE, 8,
+                        EGL14.EGL_ALPHA_SIZE, alpha,
+                        EGL14.EGL_DEPTH_SIZE, depth,
+                        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                        EGL14.EGL_SURFACE_TYPE, st,
+                        EGL14.EGL_NONE,
+                    )
+                    if (EGL14.eglChooseConfig(display, attrs, 0, configs, 0, configs.size, n, 0) && n[0] > 0) {
+                        return configs[0]!!
+                    }
+                }
+            }
+        }
+        throw RuntimeException("eglChooseConfig failed: 0x" + Integer.toHexString(EGL14.eglGetError()))
     }
 
     fun createWindowSurface(surface: Surface): EGLSurface {

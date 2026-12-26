@@ -39,7 +39,7 @@ class AvatarRenderer {
     private var oesProg = 0
 
     // avatar program
-    private var aMvp = 0; private var aModel = 0; private var aTex = 0
+    private var aMvp = 0; private var aModel = 0; private var aTex = 0; private var aNormalMat = 0
     private var aLightDir = 0; private var aAmbient = 0; private var aDiffuse = 0; private var aUseLight = 0
     // texture program
     private var tMvp = 0; private var tUvScale = 0; private var tUvOffset = 0; private var tTex = 0; private var tColor = 0
@@ -74,23 +74,24 @@ class AvatarRenderer {
     private val eyeLidColor = floatArrayOf(0.3f, 0.22f, 0.16f, 1f)
 
     fun init() {
-        avatarProg = buildProgram(AVATAR_VS, AVATAR_FS)
+        avatarProg = buildProgram(AVATAR_VS, AVATAR_FS, hasNormal = true)
         aMvp = GLES20.glGetUniformLocation(avatarProg, "uMvp")
         aModel = GLES20.glGetUniformLocation(avatarProg, "uModel")
+        aNormalMat = GLES20.glGetUniformLocation(avatarProg, "uNormalMat")
         aTex = GLES20.glGetUniformLocation(avatarProg, "uTex")
         aLightDir = GLES20.glGetUniformLocation(avatarProg, "uLightDir")
         aAmbient = GLES20.glGetUniformLocation(avatarProg, "uAmbient")
         aDiffuse = GLES20.glGetUniformLocation(avatarProg, "uDiffuse")
         aUseLight = GLES20.glGetUniformLocation(avatarProg, "uUseLight")
 
-        texProg = buildProgram(TEX_VS, TEX_FS)
+        texProg = buildProgram(TEX_VS, TEX_FS, hasNormal = false)
         tMvp = GLES20.glGetUniformLocation(texProg, "uMvp")
         tUvScale = GLES20.glGetUniformLocation(texProg, "uUvScale")
         tUvOffset = GLES20.glGetUniformLocation(texProg, "uUvOffset")
         tTex = GLES20.glGetUniformLocation(texProg, "uTex")
         tColor = GLES20.glGetUniformLocation(texProg, "uColor")
 
-        oesProg = buildProgram(OES_VS, OES_FS)
+        oesProg = buildProgram(OES_VS, OES_FS, hasNormal = false)
         oMvp = GLES20.glGetUniformLocation(oesProg, "uMvp")
         oTexMatrix = GLES20.glGetUniformLocation(oesProg, "uTexMatrix")
         oUvScale = GLES20.glGetUniformLocation(oesProg, "uUvScale")
@@ -431,6 +432,7 @@ class AvatarRenderer {
     private fun drawMesh(mesh: Mesh, mvp: FloatArray, modelM: FloatArray) {
         GLES20.glUniformMatrix4fv(aMvp, 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(aModel, 1, false, modelM, 0)
+        GLES20.glUniformMatrix3fv(aNormalMat, 1, false, mat3Of(modelM), 0)
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh.vbo)
         val stride = 8 * 4
         GLES20.glEnableVertexAttribArray(0)
@@ -767,15 +769,22 @@ class AvatarRenderer {
 
     // ------------------------------------------------------------------ GL helpers
 
-    private fun buildProgram(vs: String, fs: String): Int {
+    private fun buildProgram(vs: String, fs: String, hasNormal: Boolean): Int {
         val v = compile(GLES20.GL_VERTEX_SHADER, vs)
         val f = compile(GLES20.GL_FRAGMENT_SHADER, fs)
         val p = GLES20.glCreateProgram()
         GLES20.glAttachShader(p, v)
         GLES20.glAttachShader(p, f)
         GLES20.glBindAttribLocation(p, 0, "aPos")
-        GLES20.glBindAttribLocation(p, 1, "aNormal")
-        GLES20.glBindAttribLocation(p, 2, "aUv")
+        // Attribute locations must match the vertex layout used by each draw call:
+        //  - avatar program: aPos=0, aNormal=1, aUv=2 (interleaved 8 floats in VBOs)
+        //  - quad programs : aPos=0, aUv=1            (interleaved 5 floats in quadBuf)
+        if (hasNormal) {
+            GLES20.glBindAttribLocation(p, 1, "aNormal")
+            GLES20.glBindAttribLocation(p, 2, "aUv")
+        } else {
+            GLES20.glBindAttribLocation(p, 1, "aUv")
+        }
         GLES20.glLinkProgram(p)
         val ok = IntArray(1)
         GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
@@ -879,7 +888,7 @@ class AvatarRenderer {
     companion object {
         private const val AVATAR_VS = """
             uniform mat4 uMvp;
-            uniform mat4 uModel;
+            uniform mat3 uNormalMat;
             attribute vec3 aPos;
             attribute vec3 aNormal;
             attribute vec2 aUv;
@@ -887,7 +896,7 @@ class AvatarRenderer {
             varying vec2 vUv;
             void main() {
                 gl_Position = uMvp * vec4(aPos, 1.0);
-                vNormal = mat3(uModel) * aNormal;
+                vNormal = uNormalMat * aNormal;
                 vUv = aUv;
             }
         """
@@ -952,14 +961,14 @@ class AvatarRenderer {
             }
         """
 
-        private const val OES_FS = """
-            #extension GL_OES_EGL_image_external : require
-            precision mediump float;
-            uniform samplerExternalOES uTex;
-            varying vec2 vUv;
-            void main() {
-                gl_FragColor = texture2D(uTex, vUv);
-            }
-        """
+        // NOTE: the #extension directive must be the very first line of the shader source.
+        private const val OES_FS: String =
+            "#extension GL_OES_EGL_image_external : require\n" +
+            "precision mediump float;\n" +
+            "uniform samplerExternalOES uTex;\n" +
+            "varying vec2 vUv;\n" +
+            "void main() {\n" +
+            "    gl_FragColor = texture2D(uTex, vUv);\n" +
+            "}\n"
     }
 }

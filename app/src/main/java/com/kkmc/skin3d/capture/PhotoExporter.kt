@@ -36,7 +36,7 @@ object PhotoExporter {
         var fbo = 0
         var tex = 0
         try {
-            egl = EglCore(sharedContext)
+            egl = EglCore(sharedContext, needPbuffer = true)
             pbuf = egl.createPbufferSurface(1, 1)
             if (!egl.makeCurrent(pbuf)) throw RuntimeException("Could not make EGL context current")
             renderer = AvatarRenderer()

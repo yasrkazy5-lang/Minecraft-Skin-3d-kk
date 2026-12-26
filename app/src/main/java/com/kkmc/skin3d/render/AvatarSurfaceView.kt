@@ -14,7 +14,7 @@ import com.kkmc.skin3d.skin.SkinModel
 /**
  * SurfaceView with its own EGL + render thread. It hosts one [AvatarRenderer] and exposes the
  * camera [SurfaceTexture] so CameraX can stream preview frames straight into the GL renderer.
- * The surface is translucent, so the transparent background mode shows the UI behind it.
+ * The surface is opaque; Compose controls are drawn on top by the window (default Z order + hole punch).
  */
 class AvatarSurfaceView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null,
@@ -23,10 +23,11 @@ class AvatarSurfaceView @JvmOverloads constructor(
     val scene = SceneState()
     @Volatile var targetFps: Int = 30
 
-    /** Called on the GL thread when the camera SurfaceTexture is ready. */
-    var onCameraTextureReady: ((SurfaceTexture) -> Unit)? = null
-    var onGlReady: (() -> Unit)? = null
-    var onGlError: ((String) -> Unit)? = null
+    /** Called when the camera SurfaceTexture is ready (thread-safe handoff via [whenCameraTextureReady]). */
+    @Volatile var onCameraTextureReady: ((SurfaceTexture) -> Unit)? = null
+    @Volatile var onGlReady: (() -> Unit)? = null
+    /** Called on the main thread when the GL thread fails (shader, EGL, ...). */
+    @Volatile var onGlError: ((String) -> Unit)? = null
 
     @Volatile var eglContext: EGLContext? = null
         private set
@@ -37,6 +38,8 @@ class AvatarSurfaceView @JvmOverloads constructor(
         private set
 
     private val lock = Object()
+    private val camLock = Any()
+    private var cameraTextureWaiter: ((SurfaceTexture) -> Unit)? = null
     private var pendingSkin: Pair<Bitmap, SkinModel>? = null
     @Volatile private var lastSkin: Pair<Bitmap, SkinModel>? = null
     private var pendingBgUri: String? = null
@@ -47,6 +50,7 @@ class AvatarSurfaceView @JvmOverloads constructor(
     private var viewW = 0
     private var viewH = 0
     private var thread: RenderThread? = null
+    private var surfaceHolder: SurfaceHolder? = null
     @Volatile private var surfaceAlive = false
     private var firstFrameDrawn = false
     var continuousRendering: Boolean = true
@@ -81,8 +85,31 @@ class AvatarSurfaceView @JvmOverloads constructor(
         synchronized(lock) { lock.notifyAll() }
     }
 
+    /**
+     * Calls [cb] as soon as the camera SurfaceTexture exists. If it already exists, [cb] runs at once.
+     * Safe to call from any thread and immune to the GL-thread start-up race.
+     */
+    fun whenCameraTextureReady(cb: (SurfaceTexture) -> Unit) {
+        val existing: SurfaceTexture?
+        synchronized(camLock) {
+            existing = cameraSurfaceTexture
+            if (existing == null) cameraTextureWaiter = cb
+        }
+        if (existing != null) cb(existing)
+    }
+
+    fun clearCameraTextureWaiter() {
+        synchronized(camLock) { cameraTextureWaiter = null }
+    }
+
+    /** Recreates the GL thread after an error. Keeps the current scene, skin and background. */
+    fun restartRenderer() {
+        val h = surfaceHolder
+        if (h != null) startThread(h)
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
-        surfaceAlive = true
+        surfaceHolder = holder
         firstFrameDrawn = false
         startThread(holder)
     }
@@ -96,6 +123,7 @@ class AvatarSurfaceView @JvmOverloads constructor(
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        surfaceHolder = null
         stopThread()
     }
 
@@ -103,6 +131,8 @@ class AvatarSurfaceView @JvmOverloads constructor(
         stopThread()
         val surface = holder.surface
         if (!surface.isValid) return
+        // Mark the surface alive AFTER the old thread was stopped and BEFORE the new thread starts.
+        surfaceAlive = true
         val t = RenderThread(surface)
         thread = t
         t.start()
@@ -126,6 +156,15 @@ class AvatarSurfaceView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         stopThread()
         super.onDetachedFromWindow()
+    }
+
+    private fun dispatchCameraTexture(st: SurfaceTexture) {
+        val waiter: ((SurfaceTexture) -> Unit)?
+        synchronized(camLock) { waiter = cameraTextureWaiter }
+        try {
+            if (waiter != null) waiter.invoke(st) else onCameraTextureReady?.invoke(st)
+        } catch (_: Throwable) {
+        }
     }
 
     private inner class RenderThread(private val surface: android.view.Surface) : Thread("AvatarGL") {
@@ -152,11 +191,7 @@ class AvatarSurfaceView @JvmOverloads constructor(
                     requestRender()
                 }
                 cameraSurfaceTexture = st
-                try {
-                    onCameraTextureReady?.invoke(st)
-                } catch (t: Throwable) {
-                    // the camera session attaches later if the surface was recreated
-                }
+                dispatchCameraTexture(st)
                 onGlReady?.invoke()
 
                 var autoYaw = scene.orbitYawDeg
@@ -173,9 +208,6 @@ class AvatarSurfaceView @JvmOverloads constructor(
                         pendingSkin = null
                         w = viewW
                         h = viewH
-                        if (pendingSkin != null || bgDirty) {
-                            // pick up any changes that arrived while we were drawing
-                        }
                     }
                     if (!alive || !surfaceAlive) break
 
@@ -230,7 +262,10 @@ class AvatarSurfaceView @JvmOverloads constructor(
                     }
                 }
             } catch (t: Throwable) {
-                if (alive) onGlError?.invoke(t.message ?: t.javaClass.simpleName)
+                if (alive) {
+                    val msg = t.message ?: t.javaClass.simpleName
+                    post { onGlError?.invoke(msg) }
+                }
             } finally {
                 renderer = null
                 cameraSurfaceTexture = null
