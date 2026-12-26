@@ -19,8 +19,8 @@ android {
         applicationId = "com.kkmc.skin3d"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
         vectorDrawables.useSupportLibrary = true
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -34,6 +34,10 @@ android {
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
+                // Sign with v2 + v3 (valid for every device that meets minSdk 24).
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = false
             }
         }
     }
@@ -69,6 +73,12 @@ android {
         noCompress += listOf("task")
     }
     packaging {
+        // Compress native libraries so the installer extracts them instead of mapping
+        // them from the APK. MediaPipe's prebuilt .so is only 4 KB aligned, which makes
+        // uncompressed packaging fail to install on 16 KB page-size Android 15+ devices.
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module")
         }
